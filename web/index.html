@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fresher Jobs</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --muted:#5b6472; --line:#e3e6ea; --accent:#2457d6; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#111418; --card:#1a1f25; --ink:#e8ebef; --muted:#9aa3ae; --line:#2a3038; --accent:#7ea2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  header { position:sticky; top:0; z-index:1; background:var(--bg); padding:16px 16px 12px; border-bottom:1px solid var(--line); }
+  h1 { margin:0 0 12px; font-size:1.25rem; }
+  .controls { display:grid; gap:8px; }
+  input, select { width:100%; font:inherit; padding:12px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
+  input:focus, select:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  #count { margin:10px 0 0; color:var(--muted); font-size:.9rem; }
+  main { padding:12px 16px 32px; max-width:720px; margin:0 auto; }
+  ul { list-style:none; margin:0; padding:0; display:grid; gap:10px; }
+  li > a, li > .card { display:block; padding:14px 16px; background:var(--card); border:1px solid var(--line); border-radius:12px; color:inherit; text-decoration:none; }
+  li a:hover, li a:focus-visible { border-color:var(--accent); }
+  .title { font-weight:600; }
+  .meta { color:var(--muted); font-size:.9rem; margin-top:2px; }
+  .tag { display:inline-block; margin-top:8px; padding:2px 8px; border-radius:999px; background:var(--bg); border:1px solid var(--line); font-size:.8rem; }
+  .empty { text-align:center; color:var(--muted); padding:32px 0; }
+  #more { display:block; width:100%; margin-top:12px; padding:12px; font:inherit; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--accent); cursor:pointer; }
+  #more[hidden] { display:none; }
+  @media (min-width: 640px) {
+    header { padding:20px max(16px, calc(50% - 344px)) 14px; }
+    .controls { grid-template-columns: 2fr 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Fresher Jobs</h1>
+  <div class="controls">
+    <input id="q" type="search" placeholder="Search role, e.g. analyst" aria-label="Search role" autocomplete="off">
+    <select id="city" aria-label="City"><option value="">All cities</option></select>
+  </div>
+  <p id="count" aria-live="polite">Loading…</p>
+</header>
+<main><ul id="list"></ul><button id="more" type="button" hidden>Show more</button></main>
+<script>
+  // jobs.json is already cleaned by python -m jobfeed.build_web (deduped, fresher-only, newest first).
+  const $ = (id) => document.getElementById(id);
+  const fmt = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short" });
+  const PAGE = 50;            // draw 50 cards at a time: big feeds stay fast on phones
+  const str = (v) => (typeof v === "string" || typeof v === "number") ? String(v).trim() : "";
+  const el = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text });
+  let jobs = [], matches = [], shownCount = 0;
+
+  function card(j) {
+    const li = document.createElement("li");
+    const url = str(j.url);
+    // Only real web links become clickable (no javascript: or data: links).
+    const box = /^https?:\/\//i.test(url)
+      ? Object.assign(document.createElement("a"), { href: url, target: "_blank", rel: "noopener noreferrer" })
+      : el("div", "card");
+    const date = isNaN(Date.parse(j.posted_on)) ? "" : fmt.format(new Date(j.posted_on));
+    const meta = [str(j.company), j._cities.join(" / "), date].filter(Boolean).join(" · ");
+    box.append(el("div", "title", str(j.title) || "Untitled role"), el("div", "meta", meta));
+    if (str(j.experience)) box.append(el("span", "tag", str(j.experience)));
+    li.append(box);
+    return li;
+  }
+
+  function showMore() {
+    const next = matches.slice(shownCount, shownCount + PAGE);
+    $("list").append(...next.map(card));
+    shownCount += next.length;
+    $("more").hidden = shownCount >= matches.length;
+    $("more").textContent = `Show more (${matches.length - shownCount} left)`;
+  }
+
+  function render() {
+    const q = $("q").value.trim().toLowerCase();
+    const city = $("city").value;
+    matches = jobs.filter(j => (!city || j._cities.includes(city)) && (!q || j._title.includes(q)));
+    $("count").textContent = `${matches.length} of ${jobs.length} jobs`;
+    $("list").replaceChildren();
+    shownCount = 0;
+    if (!matches.length) $("list").innerHTML = '<li class="empty">No jobs match. Try another city or word.</li>';
+    showMore();
+  }
+
+  fetch("jobs.json")
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(data => {
+      // Skip anything that isn't a post; work out search fields once, not on every keystroke.
+      jobs = (Array.isArray(data) ? data : []).filter(j => j && typeof j === "object").map(j => {
+        const cities = Array.isArray(j.cities) ? j.cities.map(str).filter(Boolean) : [];
+        return Object.assign(j, { _cities: cities.length ? cities : [str(j.city)].filter(Boolean), _title: str(j.title).toLowerCase() });
+      });
+      const cities = [...new Set(jobs.flatMap(j => j._cities))].sort();
+      $("city").append(...cities.map(c => new Option(c, c)));
+      render();
+    })
+    .catch(() => { $("count").textContent = "Could not load jobs. Please refresh."; });
+
+  let t;
+  $("q").addEventListener("input", () => { clearTimeout(t); t = setTimeout(render, 120); });
+  $("city").addEventListener("change", render);
+  $("more").addEventListener("click", showMore);
+</script>
+</body>
+</html>
