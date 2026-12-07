@@ -20,6 +20,7 @@ CITY_ALIASES = {
     "gurgaon": "Gurugram", "delhi": "New Delhi", "navi mumbai": "Mumbai", "bombay": "Mumbai",
     "calcutta": "Kolkata", "madras": "Chennai", "trivandrum": "Thiruvananthapuram",
     "cochin": "Kochi", "mysore": "Mysuru", "baroda": "Vadodara", "poona": "Pune",
+    "delhi ncr": "New Delhi", "ncr": "New Delhi",
     "wfh": "Remote", "work from home": "Remote", "work from anywhere": "Remote", "anywhere": "Remote",
 }
 KNOWN_CITIES = {
@@ -29,14 +30,17 @@ KNOWN_CITIES = {
 }
 
 _FRESHER_WORDS = re.compile(r"\b(fresher|freshers|intern|interns|internship|trainee|apprentice|no experience|entry[- ]level)\b")
-_UP_TO = re.compile(r"\b(up ?to|upto|max(imum)?|less than|under|below)\b")
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
-_MONTHS = re.compile(r"\b(months?|mos?)\b")
-_YEARS = re.compile(r"\b(years?|yrs?)\b")
-_CITY_SPLIT = re.compile(r"\s*(?:[,/|;&+()]|\band\b|\bor\b)\s*", re.IGNORECASE)
+# "Not for freshers", "no freshers", "non-fresher" are removed before looking for fresher words.
+_NOT_FRESHER = re.compile(r"\b(?:not? (?:for )?|non[- ]?)freshers?\b")
+# "Up to 2 years" means 0 is fine, but only when the number is experience: not "up to 10 LPA", "under 30 age".
+_UP_TO = re.compile(r"\b(?:up ?to|upto|max(?:imum)?|less than|under|below)\s*\d+(?:\.\d+)?\s*(?:years?|yrs?|months?|mos?\b|$)")
+_YEARS_AND_MONTHS = re.compile(r"(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\s*(?:and\s*)?(\d+(?:\.\d+)?)\s*(?:months?|mos?)\b")
+_NUMBER_UNIT = re.compile(r"(\d+(?:\.\d+)?)\s*(months?|mos?\b|years?|yrs?)?")
+_CITY_SPLIT = re.compile(r"\s+-\s+|\s*(?:[,/|;&+()]|\band\b|\bor\b)\s*", re.IGNORECASE)
 _TRACKING_PARAMS = {"gclid", "fbclid", "ref"}
 _DATE_FORMATS = ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y/%m/%d", "%d %b %Y", "%d %B %Y",
-                 "%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%d-%b-%Y")  # Indian data: day before month
+                 "%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%d-%b-%Y",
+                 "%d/%m/%y", "%d-%m-%y")  # Indian data: day before month
 _CACHE = 65536  # distinct strings remembered; cities and experience labels repeat a lot
 
 
@@ -53,7 +57,7 @@ def _text(value):
 
 def load(path=DATA_PATH):
     """Read the posts. Accepts a JSON list, or an object holding the list under "jobs" or "data"."""
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:   # -sig: also reads files saved with a BOM (Notepad, Excel)
         data = json.load(f)
     if isinstance(data, dict):
         data = data.get("jobs", data.get("data"))
@@ -109,15 +113,23 @@ def normalize_city(city):
 def _min_years(e):
     if not e:
         return None
-    if _FRESHER_WORDS.search(e) or _UP_TO.search(e):
+    if _FRESHER_WORDS.search(_NOT_FRESHER.sub(" ", e)) or _UP_TO.search(e):
         return 0
-    nums = [n for n in map(float, _NUMBER.findall(e)) if n < 1900]   # 1900+ is a year ("2021 batch")
-    if not nums:
-        return None
-    low = min(nums)
-    if _MONTHS.search(e) and not _YEARS.search(e):
-        low /= 12                                                     # "6 months" -> 0.5 years
-    return int(low)
+    # "1 year 6 months" -> "1.5 years"
+    e = _YEARS_AND_MONTHS.sub(lambda m: f"{float(m[1]) + float(m[2]) / 12} years", e)
+    # Each number takes the next unit written after it: "6-12 months" -> both months; no unit -> years.
+    years, pending = [], []
+    for m in _NUMBER_UNIT.finditer(e):
+        n = float(m[1])
+        if n >= 1900:                     # a calendar year ("2021 batch"), not experience
+            continue
+        pending.append(n)
+        if m[2]:
+            per_year = 12 if m[2].startswith("mo") else 1
+            years += [p / per_year for p in pending]
+            pending = []
+    years += pending
+    return int(min(years)) if years else None
 
 
 def min_years(experience):
@@ -159,8 +171,9 @@ def parse_date(value):
 def safe_url(value):
     """The link if it is http(s), else '' (blocks javascript:, data:, ...)."""
     u = _text(value)
-    scheme, sep, _ = u.partition("://")
-    return u if sep and scheme.lower() in ("http", "https") else ""
+    scheme, sep, rest = u.partition("://")
+    has_host = rest[:1] not in ("", "/", "?", "#")
+    return u if sep and has_host and scheme.lower() in ("http", "https") else ""
 
 
 def _is_tracking(param):
@@ -235,7 +248,7 @@ class JobIndex:
     """
 
     def __init__(self, jobs):
-        self._jobs = jobs if isinstance(jobs, list) else list(jobs)
+        self._jobs = list(jobs)   # own copy of the list: later changes by the caller don't leak in
         self._views = {}
         self.reports = {}
 
@@ -304,7 +317,8 @@ class JobIndex:
         q = _text(role_contains).casefold()
         if q:
             rows = [r for r in rows if q in r[0]]
-        end = None if limit is None else offset + limit
+        offset = max(0, offset or 0)
+        end = None if limit is None else offset + max(0, limit)
         return [dict(r[2]) for r in rows[offset:end]], len(rows)
 
 
